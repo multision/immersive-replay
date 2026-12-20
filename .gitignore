@@ -1,0 +1,14 @@
+.gradle/
+build/
+run/
+refs/
+*.iml
+.idea/
+.DS_Store
+run-prod/
+versions/*/.gradle/
+versions/*/build/
+versions/*/run/
+forge/.gradle/
+forge/build/
+forge/run/

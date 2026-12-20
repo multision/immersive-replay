@@ -1,0 +1,7 @@
+pluginManagement {
+    repositories {
+        maven { url "https://maven.fabricmc.net/" }
+        gradlePluginPortal()
+    }
+}
+rootProject.name = "immersive-replay-mc1.20.1-ipu6"

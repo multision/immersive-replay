@@ -1,0 +1,29 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.multision.immersivereplay.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "plugin": "dev.multision.immersivereplay.mixin.ImmersiveReplayMixinPlugin",
+  "client": [
+    "ip.ClientTeleportationManagerAccessor",
+    "ip.ClientTeleportationManagerMixin",
+    "ip.TeleportationUtilMixin",
+    "ip.VisibleSectionDiscoveryMixin",
+    "mc.ChunkRenderDispatcherAccessor",
+    "mc.GameRendererFrameMixin",
+    "mc.LevelRendererAccessor",
+    "mc.LevelRendererExportMixin",
+    "mc.LivingEntityAccessor",
+    "replay.CameraEntityMixin",
+    "replay.CameraPositionPropertyMixin",
+    "replay.ForceChunkLoadingHookMixin",
+    "replay.FullReplaySenderMixin",
+    "replay.RecordingEventHandlerMixin",
+    "replay.ReplayHandlerMixin",
+    "replay.SPTimelineMixin",
+    "replay.TimelineImplMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

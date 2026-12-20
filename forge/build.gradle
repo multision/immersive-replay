@@ -1,0 +1,107 @@
+// Forge build of Immersive Replay. Standalone Gradle build (run with ./gradlew -p forge ...): fabric-loom and
+// architectury-loom cannot be applied in one build. All loader-independent code is shared with the Fabric
+// build from ../src; only the entry point and mods.toml live here.
+plugins {
+    id "dev.architectury.loom" version "1.6.422"
+}
+
+version = "${project.mod_version}+mc${project.minecraft_version}"
+group = project.maven_group
+base { archivesName = project.archives_base_name }
+
+// Local jars (see ../docs/FORGE.md for where each comes from). Nothing here is bundled into the addon.
+File jars = file("../refs/jars/forge")
+File ipOfficial = new File(jars, "immersive-portals-${project.immersive_portals_forge_version}-all.jar")
+File replayPort = new File(jars, "reforgedplaymod-${project.minecraft_version}-${project.reforgedplay_version}.jar")
+File mixinExtras = new File(jars, "mixinextras-forge-0.4.1.jar")
+// -PipJar=<path>: run against another Immersive Portals build (e.g. the fork Dreamshift's Forge jar bundles)
+File ipRuntime = project.hasProperty("ipJar") ? file(project.property("ipJar")) : ipOfficial
+
+// ReForgedPlay ships some libraries jar-in-jar. The dev client needs them unpacked.
+File nestedDir = file(".gradle/nested-mods/reforgedplay")
+if (replayPort.exists() && (!nestedDir.exists() || nestedDir.list().length == 0)) {
+    nestedDir.mkdirs()
+    copy {
+        from(zipTree(replayPort)) {
+            include "META-INF/jars/*.jar"
+            eachFile { it.path = it.name }
+            includeEmptyDirs = false
+        }
+        into nestedDir
+    }
+}
+
+repositories {
+    maven { name = "Shedaniel"; url = "https://maven.shedaniel.me/" }
+    maven { name = "Architectury"; url = "https://maven.architectury.dev/" }
+    exclusiveContent {
+        forRepository { maven { name = "Modrinth"; url = "https://api.modrinth.com/maven" } }
+        filter { includeGroup "maven.modrinth" }
+    }
+}
+
+sourceSets {
+    main {
+        java { srcDir "../src/main/java"; exclude "**/immersivereplay/fabric/**" }
+        resources { srcDir "../src/main/resources"; exclude "fabric.mod.json" }
+    }
+    test {
+        java { srcDir "../src/test/java" }
+    }
+}
+
+loom {
+    silentMojangMappingsLicense()
+    forge {
+        mixinConfig "immersive_replay.mixins.json"
+    }
+    mods {
+        "immersive_replay" { sourceSet sourceSets.main }
+    }
+    runs {
+        client { ideConfigGenerated false }
+    }
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings loom.officialMojangMappings()
+    forge "net.minecraftforge:forge:${project.forge_version}"
+
+    modCompileOnly files(ipOfficial)
+    modCompileOnly files(replayPort)
+    compileOnly files(mixinExtras)
+
+    modLocalRuntime files(ipRuntime)
+    modLocalRuntime files(replayPort)
+    localRuntime files(mixinExtras)
+    // In a Forge development launch nested (jar-in-jar) libraries of a mod on the classpath are not loaded;
+    // put ReForgedPlay's on the bootstrap classpath. Its nested MixinExtras is older than the one above.
+    forgeRuntimeLibrary fileTree(nestedDir) { exclude "mixinextras-*.jar" }
+    modLocalRuntime("me.shedaniel.cloth:cloth-config-forge:${project.cloth_config_version}") { transitive = false }
+
+    if (project.hasProperty("withDreamshift")) {
+        modLocalRuntime files(project.property("withDreamshift"))
+        modLocalRuntime("dev.architectury:architectury-forge:9.1.12") { transitive = false }
+    }
+
+    testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.10.2"
+}
+
+processResources {
+    inputs.property "version", project.version
+    filesMatching("META-INF/mods.toml") { expand "version": project.version }
+}
+
+tasks.withType(JavaCompile).configureEach { it.options.release = 17 }
+
+java {
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+test { useJUnitPlatform() }
+
+jar { from("../LICENSE") { rename { "${it}_${project.base.archivesName.get()}" } } }

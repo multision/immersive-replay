@@ -1,0 +1,204 @@
+// Shared build logic for the per-Minecraft-version Fabric builds (versions/<mc>/). Each of those is its own
+// Gradle build that compiles the shared sources in ../../src plus the overlays named in its gradle.properties.
+//
+// Overlays: versions/overlays/<name>/main/{java,resources}. A file in an overlay replaces the file
+// with the same path in the shared sources (and in overlays listed before it). `overlays=a,b` in
+// gradle.properties; an empty list means the shared sources compile unchanged for that version.
+
+version = "${project.mod_version}+mc${project.minecraft_version}${project.findProperty("jar_suffix") ?: ""}"
+group = project.maven_group
+base { archivesName = project.archives_base_name }
+
+File shared = file("../../src")
+List<File> overlayDirs = (project.findProperty("overlays") ?: "").toString().split(",")
+        .collect { it.trim() }.findAll { it }.collect { file("../overlays/${it}") }
+overlayDirs.each { if (!it.directory) throw new GradleException("missing overlay ${it}") }
+
+// relative paths of all files an overlay provides for <set>/<kind>, later overlays first
+def overlayFiles = { String set, String kind ->
+    Set<String> paths = []
+    overlayDirs.each { File o ->
+        File root = new File(o, "${set}/${kind}")
+        if (root.directory) fileTree(root).visit { if (!it.directory) paths << it.relativePath.pathString }
+    }
+    return paths
+}
+// for one source set and kind: shared dir minus overridden files, then each overlay minus what later ones override
+def layered = { org.gradle.api.file.SourceDirectorySet sds, String set, String kind, List<String> sharedExcludes ->
+    List<File> roots = [new File(shared, "${set}/${kind}")] + overlayDirs.collect { new File(it, "${set}/${kind}") }.findAll { it.directory }
+    sds.srcDirs = roots
+    // a path provided by several roots: keep only the last root's copy
+    Map<String, File> owner = [:]
+    roots.each { File r -> fileTree(r).visit { if (!it.directory) owner[it.relativePath.pathString] = r } }
+    sds.exclude { el -> !el.directory && (owner[el.relativePath.pathString] != null) &&
+            !el.file.toPath().startsWith(owner[el.relativePath.pathString].toPath()) }
+    sharedExcludes.each { sds.exclude it }
+    // source_excludes=<ant patterns, comma separated>: files this version does not have at all
+    (project.findProperty("source_excludes") ?: "").toString().split(",").collect { it.trim() }.findAll { it }.each { sds.exclude it }
+}
+
+repositories {
+    exclusiveContent {
+        forRepository { maven { name = "Modrinth"; url = "https://api.modrinth.com/maven" } }
+        filter { includeGroup "maven.modrinth" }
+    }
+}
+
+sourceSets {
+    main {
+        layered(java, "main", "java", ["**/immersivereplay/forge/**"])
+        layered(resources, "main", "resources", [])
+    }
+    test { java.srcDirs = [new File(shared, "test/java")] }
+}
+
+// source_rewrite=<from>=><to>;<from>=><to>...: plain text replacements applied to a copy of the layered Java sources
+// before compiling. For Immersive Portals for Minecraft 1.16, whose classes are the same ones under another
+// package name (com.qouteall.immersive_portals instead of qouteall.imm_ptl.core).
+List<List<String>> rewrites = (project.findProperty("source_rewrite") ?: "").toString().split(";")
+        .collect { it.trim() }.findAll { it }.collect { it.split("=>", 2) as List<String> }
+if (rewrites) {
+    ["main": "compileJava"].each { String set, String compileTask ->
+        File out = file("build/rewritten-src/${set}")
+        def rewrite = tasks.register("rewrite${set.capitalize()}Sources", Sync) {
+            from sourceSets[set].java
+            into out
+            inputs.property("rewrites", rewrites.toString())
+            filter { String line -> rewrites.each { r -> line = line.replace(r[0], r[1]) }; line }
+        }
+        tasks.named(compileTask) { dependsOn rewrite; source = fileTree(out) }
+    }
+}
+
+configurations {
+    immersivePortalsBundle
+    replayModBundle
+}
+
+File nestedDir = file(".gradle/nested-mods")
+def unpackNested = { cfg, String sub ->
+    File out = new File(nestedDir, sub)
+    if (!out.exists() || out.list().length == 0) {
+        out.mkdirs()
+        copy {
+            from(zipTree(cfg.singleFile)) {
+                include "META-INF/jars/*.jar"
+                eachFile { it.path = it.name }
+                includeEmptyDirs = false
+            }
+            into out
+        }
+        // one more level: a nested mod's own nested mods (DimLib carries MidnightLib)
+        out.listFiles().findAll { it.name.endsWith(".jar") }.each { File inner ->
+            copy {
+                from(zipTree(inner)) {
+                    include "META-INF/jars/*.jar"
+                    eachFile { it.path = it.name }
+                    includeEmptyDirs = false
+                }
+                into out
+            }
+        }
+    }
+    return out
+}
+
+// immersive_portals_project=<Modrinth project slug>: build against a fork instead of the official mod
+// immersive_portals_file=<path to a jar>: use that jar instead (a fork jar built with a newer Loom than this
+// build uses must be repacked without its Fabric-Loom-Version manifest line before Loom accepts it)
+// The path is relative to the repository root.
+File ipFile = project.findProperty("immersive_portals_file") ? new File(file("../.."), project.findProperty("immersive_portals_file").toString()) : null
+def ipCoord = ipFile != null ? files(ipFile)
+        : "maven.modrinth:${project.findProperty("immersive_portals_project") ?: "immersiveportals"}:${project.immersive_portals_version}".toString()
+
+// loader_strip_loom_version=true: Fabric Loader releases newer than this build's Loom are refused by it ("Mod was
+// built with a newer version of Loom"); for those the loader jar is copied without that manifest line. Dev only.
+def loaderCoord = "net.fabricmc:fabric-loader:${project.loader_version}".toString()
+if (project.findProperty("loader_strip_loom_version") == "true") {
+    File out = file(".gradle/devjars/fabric-loader-${project.loader_version}.jar")
+    if (!out.exists()) {
+        def c = configurations.detachedConfiguration(dependencies.create(loaderCoord)); c.transitive = false
+        out.parentFile.mkdirs()
+        new java.util.zip.ZipFile(c.singleFile).withCloseable { zin ->
+            new java.util.zip.ZipOutputStream(new FileOutputStream(out)).withCloseable { zout ->
+                zin.entries().each { e ->
+                    byte[] data = zin.getInputStream(e).bytes
+                    if (e.name == "META-INF/MANIFEST.MF") {
+                        data = new String(data, "UTF-8").replaceAll(/Fabric-Loom-Version: [^\r\n]*\r?\n/, "").getBytes("UTF-8")
+                    }
+                    zout.putNextEntry(new java.util.zip.ZipEntry(e.name)); zout.write(data); zout.closeEntry()
+                }
+            }
+        }
+    }
+    loaderCoord = files(out)
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings loom.officialMojangMappings()
+    modImplementation loaderCoord
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+    immersivePortalsBundle ipCoord
+    replayModBundle "maven.modrinth:replaymod:${project.replaymod_version}"
+    File ipNested = unpackNested(configurations.immersivePortalsBundle, ipFile != null ? "immersive-portals-file-" + ipFile.name : "immersive-portals-${project.immersive_portals_version}")
+    File rmNested = unpackNested(configurations.replayModBundle, "replaymod-${project.replaymod_version}")
+
+    modCompileOnly ipCoord
+    modCompileOnly "maven.modrinth:replaymod:${project.replaymod_version}"
+    modLocalRuntime ipCoord
+    modLocalRuntime "maven.modrinth:replaymod:${project.replaymod_version}"
+    // Nested mods of Immersive Portals (its core in older versions, Cloth Config, DimLib, ...). MixinExtras is
+    // taken from whichever of the two mods nests the newer one (property mixinextras_from=ip|replaymod).
+    modCompileOnly fileTree(ipNested) { exclude "mixinextras-*.jar", "modmenu-*.jar" }
+    modLocalRuntime fileTree(ipNested) { exclude "mixinextras-*.jar", "modmenu-*.jar" }
+    File mxDir = (project.findProperty("mixinextras_from") ?: "replaymod") == "ip" ? ipNested : rmNested
+    compileOnly fileTree(mxDir) { include "mixinextras-*.jar" }
+    localRuntime fileTree(mxDir) { include "mixinextras-*.jar" }
+
+    testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.10.2"
+}
+
+loom {
+    mods {
+        "immersive_replay" { sourceSet sourceSets.main }
+    }
+}
+
+int javaRelease = (project.findProperty("java_release") ?: "17") as int
+def metadata = [
+        version          : project.version,
+        minecraft_dep    : project.minecraft_dep,
+        immersive_portals_dep: project.immersive_portals_dep,
+        replaymod_dep    : project.replaymod_dep,
+        loader_dep       : project.findProperty("loader_dep") ?: ">=0.14.25",
+        java_dep         : ">=${javaRelease}".toString(),
+]
+// Mixins whose source file this version leaves out (source_excludes) are dropped from the mixin config too, and
+// the config's Java level follows the version's.
+List<String> excludedMixins = (project.findProperty("source_excludes") ?: "").toString().split(",")
+        .collect { it.trim() }.findAll { it.contains("/mixin/") && it.endsWith(".java") }
+        .collect { it.substring(it.indexOf("/mixin/") + 7, it.length() - 5).replace("/", ".") }
+// extra_mixins=<names relative to the mixin package>: mixins only this version has (they live in an overlay)
+List<String> extraMixins = (project.findProperty("extra_mixins") ?: "").toString().split(",").collect { it.trim() }.findAll { it }
+processResources {
+    inputs.properties metadata
+    inputs.property "excludedMixins", excludedMixins
+    inputs.property "extraMixins", extraMixins
+    filesMatching("fabric.mod.json") { expand metadata }
+    doLast {
+        File cfg = new File(destinationDir, "immersive_replay.mixins.json")
+        def json = new groovy.json.JsonSlurper().parse(cfg)
+        json.client = json.client.findAll { !excludedMixins.contains(it) }
+        json.client = (json.client + extraMixins).unique().sort()
+        json.compatibilityLevel = "JAVA_${javaRelease}".toString()
+        cfg.text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(json)) + "\n"
+    }
+}
+
+tasks.withType(JavaCompile).configureEach { it.options.release = javaRelease }
+java { withSourcesJar() }
+test { useJUnitPlatform() }
+jar { from("../../LICENSE") { rename { "${it}_${project.base.archivesName.get()}" } } }

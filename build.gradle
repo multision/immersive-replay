@@ -1,0 +1,116 @@
+plugins {
+    id "fabric-loom" version "1.7.4"
+}
+
+version = "${project.mod_version}+mc${project.minecraft_version}"
+group = project.maven_group
+base { archivesName = project.archives_base_name }
+
+repositories {
+    if (project.hasProperty("withDreamshift")) {
+        // only for the optional Dreamshift test run: Dreamshift's own required libraries
+        maven { name = "Architectury"; url = "https://maven.architectury.dev/" }
+        maven { name = "Shedaniel"; url = "https://maven.shedaniel.me/" }
+    }
+    exclusiveContent {
+        forRepository { maven { name = "Modrinth"; url = "https://api.modrinth.com/maven" } }
+        filter { includeGroup "maven.modrinth" }
+    }
+}
+
+configurations {
+    immersivePortalsBundle
+    replayModBundle
+}
+
+// Immersive Portals and Replay Mod ship their real code / required modules as jar-in-jar.
+// Loom does not put nested jars of a mod dependency on the dev classpath, so unpack them.
+File nestedDir = file(".gradle/nested-mods")
+def unpackNested = { cfg, String sub ->
+    File out = new File(nestedDir, sub)
+    if (!out.exists() || out.list().length == 0) {
+        out.mkdirs()
+        copy {
+            from(zipTree(cfg.singleFile)) {
+                include "META-INF/jars/*.jar"
+                eachFile { it.path = it.name }
+                includeEmptyDirs = false
+            }
+            into out
+        }
+    }
+    return out
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+
+    immersivePortalsBundle "maven.modrinth:immersiveportals:${project.immersive_portals_version}"
+    replayModBundle "maven.modrinth:replaymod:${project.replaymod_version}"
+
+    File ipNested = unpackNested(configurations.immersivePortalsBundle, "immersive-portals-${project.immersive_portals_version}")
+    File rmNested = unpackNested(configurations.replayModBundle, "replaymod-${project.replaymod_version}")
+
+    // Compile against, and run with, the pinned releases. Neither is bundled into our jar.
+    modCompileOnly "maven.modrinth:immersiveportals:${project.immersive_portals_version}"
+    modCompileOnly "maven.modrinth:replaymod:${project.replaymod_version}"
+    modCompileOnly fileTree(ipNested) { include "imm_ptl_core-*.jar", "q_misc_util-*.jar" }
+
+    modLocalRuntime "maven.modrinth:immersiveportals:${project.immersive_portals_version}"
+    modLocalRuntime "maven.modrinth:replaymod:${project.replaymod_version}"
+    if (project.hasProperty("withDreamshift")) {
+        // -PwithDreamshift=<path to a Fabric Dreamshift jar>: test-only, never a dependency of the addon.
+        // Dreamshift needs a newer Cloth Config than the one nested in Immersive Portals.
+        modLocalRuntime fileTree(ipNested) { include "imm_ptl_core-*.jar", "q_misc_util-*.jar" }
+        modLocalRuntime files(project.property("withDreamshift"))
+        modLocalRuntime("dev.architectury:architectury-fabric:9.1.12") { transitive = false }
+        modLocalRuntime("me.shedaniel.cloth:cloth-config-fabric:11.1.106") { transitive = false }
+    } else {
+        modLocalRuntime fileTree(ipNested) { include "imm_ptl_core-*.jar", "q_misc_util-*.jar", "cloth-config-*.jar" }
+    }
+    // MixinExtras is needed by both; Replay Mod nests the newer one.
+    localRuntime fileTree(rmNested) { include "mixinextras-*.jar" }
+    compileOnly fileTree(rmNested) { include "mixinextras-*.jar" }
+
+    if (project.hasProperty("withSodium")) {
+        modLocalRuntime "maven.modrinth:sodium:${project.sodium_version}"
+    }
+
+    testImplementation "org.junit.jupiter:junit-jupiter:5.10.2"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.10.2"
+}
+
+loom {
+    mods {
+        "immersive_replay" { sourceSet sourceSets.main }
+    }
+    runs {
+        client {
+            // dev client: addon + Immersive Portals + Replay Mod
+            ideConfigGenerated false
+        }
+    }
+}
+
+processResources {
+    inputs.property "version", project.version
+    filesMatching("fabric.mod.json") {
+        expand version: project.version, loader_dep: ">=0.14.25", minecraft_dep: ">=1.20 <=1.20.1", java_dep: ">=17",
+                immersive_portals_dep: ">=3.3.9 <6", replaymod_dep: ">=1.20.1-2.6.23"
+    }
+}
+
+tasks.withType(JavaCompile).configureEach { it.options.release = 17 }
+
+java {
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+test { useJUnitPlatform() }
+
+jar { from("LICENSE") { rename { "${it}_${project.base.archivesName.get()}" } } }

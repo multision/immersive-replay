@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "immersive_replay",
+  "version": "${version}",
+  "name": "Immersive Replay",
+  "description": "Replay Mod compatibility for Immersive Portals: record, replay and export footage with portals and their destination worlds.",
+  "authors": ["multision"],
+  "license": "GPL-3.0-or-later",
+  "icon": "assets/immersive_replay/icon.png",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["dev.multision.immersivereplay.fabric.ImmersiveReplayFabric"]
+  },
+  "mixins": ["immersive_replay.mixins.json"],
+  "depends": {
+    "fabricloader": "${loader_dep}",
+    "minecraft": "${minecraft_dep}",
+    "fabric-lifecycle-events-v1": "*",
+    "fabric-networking-api-v1": "*",
+    "java": "${java_dep}",
+    "immersive_portals": "${immersive_portals_dep}",
+    "replaymod": "${replaymod_dep}"
+  }
+}
